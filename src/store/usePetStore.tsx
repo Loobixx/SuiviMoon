@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import type {
   Animal,
   AppState,
@@ -8,8 +9,29 @@ import type {
 } from '../types/models';
 import { SEED_POTIT_CHAT_STATE } from '../data/seedPotitChat';
 import { formatDateISO } from '../utils/businessRules';
+import {
+  clearRuntimeFirebaseConfig,
+  isFirebaseConfigured,
+  saveRuntimeFirebaseConfig,
+  type FirebaseConfig,
+} from '../lib/firebase';
+import {
+  createCloudFoyer,
+  detachUserFromFoyer,
+  getUserActiveFoyerId,
+  joinCloudFoyerByCode,
+  pushCloudFoyerState,
+  registerWithEmail,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAuth,
+  subscribeToCloudFoyer,
+} from '../lib/foyerSyncService';
 
 const STORAGE_KEY = 'carnet_sante_animal_state_v1';
+
+export type CloudSyncStatus = 'local' | 'connecting' | 'synced' | 'syncing' | 'error';
 
 function generateId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -35,6 +57,23 @@ interface PetStoreContextValue {
   animalPesees: PeseeObservation[];
   animalSoins: SoinMedical[];
   isOnline: boolean;
+  // Cloud / Firebase sync
+  firebaseReady: boolean;
+  cloudUser: User | null;
+  cloudFoyerId: string | null;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudError: string | null;
+  lastSyncedBy: string | null;
+  loginGoogle: () => Promise<void>;
+  loginEmail: (email: string, password: string) => Promise<void>;
+  signupEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  logoutCloud: () => Promise<void>;
+  createAndBindFoyer: (foyerName: string, startEmpty: boolean) => Promise<void>;
+  joinFoyerByCode: (code: string) => Promise<void>;
+  leaveCurrentFoyer: () => Promise<void>;
+  saveFirebaseConfig: (config: FirebaseConfig) => void;
+  resetFirebaseConfig: () => void;
+  // Data actions
   selectAnimal: (animalId: string) => void;
   addAnimal: (animal: Omit<Animal, 'id'>) => Animal;
   updateAnimal: (animal: Animal) => void;
@@ -70,7 +109,17 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  // Persist to localStorage
+  // Cloud state
+  const [firebaseReady, setFirebaseReady] = useState<boolean>(() => isFirebaseConfigured());
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudFoyerId, setCloudFoyerId] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('local');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [lastSyncedBy, setLastSyncedBy] = useState<string | null>(null);
+
+  const lastClientWriteIdRef = useRef<string | null>(null);
+
+  // Persist locally as offline fallback
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -79,14 +128,14 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [state]);
 
-  // Real-time sync across tabs on same device
+  // Listen to online/offline & cross-tab storage
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY && e.newValue) {
+      if (e.key === STORAGE_KEY && e.newValue && !cloudFoyerId) {
         try {
           setState(JSON.parse(e.newValue) as AppState);
         } catch {
-          // ignore malformed external writes
+          // ignore
         }
       }
     };
@@ -101,12 +150,103 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [cloudFoyerId]);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    if (!firebaseReady) return;
+    const unsub = subscribeAuth(async (user) => {
+      setCloudUser(user);
+      setCloudError(null);
+      if (!user) {
+        setCloudFoyerId(null);
+        setCloudSyncStatus('local');
+        setLastSyncedBy(null);
+        return;
+      }
+      setCloudSyncStatus('connecting');
+      try {
+        const activeFoyerId = await getUserActiveFoyerId(user.uid);
+        if (activeFoyerId) {
+          setCloudFoyerId(activeFoyerId);
+        } else {
+          setCloudFoyerId(null);
+          setCloudSyncStatus('local');
+        }
+      } catch (err) {
+        setCloudError(err instanceof Error ? err.message : 'Erreur de connexion Firestore.');
+        setCloudSyncStatus('error');
+      }
+    });
+    return unsub;
+  }, [firebaseReady]);
+
+  // Real-time Firestore listener for active foyer
+  useEffect(() => {
+    if (!firebaseReady || !cloudUser || !cloudFoyerId) return;
+    setCloudSyncStatus('connecting');
+    const unsub = subscribeToCloudFoyer(
+      cloudFoyerId,
+      (docData) => {
+        setCloudSyncStatus('synced');
+        setCloudError(null);
+        setLastSyncedBy(docData.updatedBy || null);
+
+        // Skip echo of our own write
+        if (
+          docData.lastClientWriteId &&
+          docData.lastClientWriteId === lastClientWriteIdRef.current
+        ) {
+          return;
+        }
+
+        if (docData.state && docData.state.animals?.length > 0) {
+          setState((prev) => ({
+            ...docData.state,
+            selectedAnimalId: docData.state.animals.some((a) => a.id === prev.selectedAnimalId)
+              ? prev.selectedAnimalId
+              : docData.state.animals[0].id,
+            foyer: {
+              ...docData.state.foyer,
+              foyerName: docData.foyerName || docData.state.foyer.foyerName,
+              inviteCode: docData.inviteCode || docData.state.foyer.inviteCode,
+              membres: docData.memberNames?.length
+                ? docData.memberNames
+                : docData.state.foyer.membres,
+              lastSyncAt: docData.updatedAt || new Date().toISOString(),
+            },
+          }));
+        }
+      },
+      (err) => {
+        setCloudError(err.message);
+        setCloudSyncStatus('error');
+      }
+    );
+    return unsub;
+  }, [firebaseReady, cloudUser, cloudFoyerId]);
+
+  // Helper that updates local state AND pushes to Firestore when connected to a foyer
+  const commitState = (updater: (prev: AppState) => AppState) => {
+    setState((prev) => {
+      const next = updater(prev);
+      if (firebaseReady && cloudUser && cloudFoyerId) {
+        const writeId = generateId('w');
+        lastClientWriteIdRef.current = writeId;
+        setCloudSyncStatus('syncing');
+        pushCloudFoyerState(cloudFoyerId, cloudUser, next, writeId)
+          .then(() => setCloudSyncStatus('synced'))
+          .catch((err) => {
+            setCloudError(err instanceof Error ? err.message : 'Échec de synchronisation');
+            setCloudSyncStatus('error');
+          });
+      }
+      return next;
+    });
+  };
 
   const selectedAnimal = useMemo(() => {
-    return (
-      state.animals.find((a) => a.id === state.selectedAnimalId) ?? state.animals[0]
-    );
+    return state.animals.find((a) => a.id === state.selectedAnimalId) ?? state.animals[0];
   }, [state.animals, state.selectedAnimalId]);
 
   const animalPesees = useMemo(() => {
@@ -126,13 +266,74 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     lastSyncAt: new Date().toISOString(),
   });
 
+  // Cloud auth & foyer methods
+  const loginGoogle = async () => {
+    setCloudError(null);
+    await signInWithGoogle();
+  };
+
+  const loginEmail = async (email: string, password: string) => {
+    setCloudError(null);
+    await signInWithEmail(email, password);
+  };
+
+  const signupEmail = async (email: string, password: string, displayName: string) => {
+    setCloudError(null);
+    await registerWithEmail(email, password, displayName);
+  };
+
+  const logoutCloud = async () => {
+    await signOutUser();
+    setCloudUser(null);
+    setCloudFoyerId(null);
+    setCloudSyncStatus('local');
+  };
+
+  const createAndBindFoyer = async (foyerName: string, startEmpty: boolean) => {
+    if (!cloudUser) throw new Error('Connectez-vous d’abord.');
+    setCloudError(null);
+    setCloudSyncStatus('syncing');
+    const created = await createCloudFoyer(cloudUser, foyerName, state, startEmpty);
+    setState(created.state);
+    setCloudFoyerId(created.foyerId);
+    setCloudSyncStatus('synced');
+  };
+
+  const joinFoyerByCode = async (code: string) => {
+    if (!cloudUser) throw new Error('Connectez-vous d’abord.');
+    setCloudError(null);
+    setCloudSyncStatus('connecting');
+    const foyerId = await joinCloudFoyerByCode(cloudUser, code);
+    setCloudFoyerId(foyerId);
+  };
+
+  const leaveCurrentFoyer = async () => {
+    if (!cloudUser) return;
+    await detachUserFromFoyer(cloudUser);
+    setCloudFoyerId(null);
+    setCloudSyncStatus('local');
+  };
+
+  const saveFirebaseConfig = (config: FirebaseConfig) => {
+    saveRuntimeFirebaseConfig(config);
+    setFirebaseReady(true);
+    window.location.reload();
+  };
+
+  const resetFirebaseConfig = () => {
+    clearRuntimeFirebaseConfig();
+    setFirebaseReady(isFirebaseConfigured());
+    window.location.reload();
+  };
+
+  // Local / synced CRUD
   const selectAnimal = (animalId: string) => {
     setState((prev) => ({ ...prev, selectedAnimalId: animalId }));
   };
 
   const addAnimal = (animalInput: Omit<Animal, 'id'>): Animal => {
     const created: Animal = { ...animalInput, id: generateId('animal') };
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       animals: [...prev.animals, created],
       selectedAnimalId: created.id,
@@ -142,7 +343,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updateAnimal = (updated: Animal) => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       animals: prev.animals.map((a) => (a.id === updated.id ? updated : a)),
       foyer: touchSync(prev),
@@ -150,7 +351,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const deleteAnimal = (animalId: string) => {
-    setState((prev) => {
+    commitState((prev) => {
       if (prev.animals.length <= 1) return prev;
       const remaining = prev.animals.filter((a) => a.id !== animalId);
       return {
@@ -167,7 +368,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const addPesee = (peseeInput: Omit<PeseeObservation, 'id'>) => {
     const created: PeseeObservation = { ...peseeInput, id: generateId('pesee') };
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       pesees: [...prev.pesees, created],
       foyer: touchSync(prev),
@@ -175,7 +376,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updatePesee = (updated: PeseeObservation) => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       pesees: prev.pesees.map((p) => (p.id === updated.id ? updated : p)),
       foyer: touchSync(prev),
@@ -183,7 +384,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const deletePesee = (peseeId: string) => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       pesees: prev.pesees.filter((p) => p.id !== peseeId),
       foyer: touchSync(prev),
@@ -192,7 +393,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const addSoin = (soinInput: Omit<SoinMedical, 'id'>) => {
     const created: SoinMedical = { ...soinInput, id: generateId('soin') };
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       soins: [...prev.soins, created],
       foyer: touchSync(prev),
@@ -200,7 +401,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updateSoin = (updated: SoinMedical) => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       soins: prev.soins.map((s) => (s.id === updated.id ? updated : s)),
       foyer: touchSync(prev),
@@ -208,7 +409,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const deleteSoin = (soinId: string) => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       soins: prev.soins.filter((s) => s.id !== soinId),
       foyer: touchSync(prev),
@@ -216,7 +417,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const markSoinDone: PetStoreContextValue['markSoinDone'] = (soinId, payload) => {
-    setState((prev) => {
+    commitState((prev) => {
       const updatedSoins = prev.soins.map((s) => {
         if (s.id !== soinId) return s;
         return {
@@ -247,7 +448,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updateNotifications = (settings: NotificationSettings) => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       notifications: settings,
       foyer: touchSync(prev),
@@ -257,7 +458,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const addFoyerMember = (name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    setState((prev) => ({
+    commitState((prev) => ({
       ...prev,
       foyer: {
         ...touchSync(prev),
@@ -276,14 +477,14 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!parsed.animals || !Array.isArray(parsed.animals) || parsed.animals.length === 0) {
         return { ok: false, error: 'Le fichier ne contient aucun profil animal valide.' };
       }
-      setState({
+      commitState(() => ({
         ...parsed,
         selectedAnimalId: parsed.selectedAnimalId || parsed.animals[0].id,
         foyer: {
           ...(parsed.foyer || state.foyer),
           lastSyncAt: new Date().toISOString(),
         },
-      });
+      }));
       return { ok: true };
     } catch {
       return { ok: false, error: 'Format JSON invalide.' };
@@ -291,7 +492,7 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const resetToPotitChatSeed = () => {
-    setState(SEED_POTIT_CHAT_STATE);
+    commitState(() => SEED_POTIT_CHAT_STATE);
   };
 
   const value: PetStoreContextValue = {
@@ -300,6 +501,21 @@ export const PetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     animalPesees,
     animalSoins,
     isOnline,
+    firebaseReady,
+    cloudUser,
+    cloudFoyerId,
+    cloudSyncStatus,
+    cloudError,
+    lastSyncedBy,
+    loginGoogle,
+    loginEmail,
+    signupEmail,
+    logoutCloud,
+    createAndBindFoyer,
+    joinFoyerByCode,
+    leaveCurrentFoyer,
+    saveFirebaseConfig,
+    resetFirebaseConfig,
     selectAnimal,
     addAnimal,
     updateAnimal,

@@ -2,9 +2,11 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
+  Cloud,
   HeartPulse,
   IdCard,
   LayoutDashboard,
+  LogIn,
   NotebookPen,
   PawPrint,
   Plus,
@@ -37,8 +39,16 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: React.El
 ];
 
 const AppShell: React.FC = () => {
-  const { state, selectedAnimal, animalPesees, animalSoins, isOnline, selectAnimal } =
-    usePetStore();
+  const {
+    state,
+    selectedAnimal,
+    animalPesees,
+    animalSoins,
+    isOnline,
+    cloudUser,
+    cloudSyncStatus,
+    selectAnimal,
+  } = usePetStore();
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [fabOpen, setFabOpen] = useState(false);
@@ -195,11 +205,27 @@ const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowFoyerModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200 transition hover:bg-stone-50"
-                title="Foyer, partage & rappels"
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                  cloudSyncStatus === 'synced'
+                    ? 'bg-emerald-50 text-[#1B6B5C] ring-1 ring-emerald-200 hover:bg-emerald-100'
+                    : 'bg-white text-stone-700 ring-1 ring-stone-200 hover:bg-stone-50'
+                }`}
+                title="Connexion, Foyer & Synchro en direct"
               >
-                <Users className="h-3.5 w-3.5 text-[#1B6B5C]" />
-                <span className="hidden sm:inline">Foyer & Rappels</span>
+                {cloudSyncStatus === 'synced' ? (
+                  <Cloud className="h-3.5 w-3.5 text-[#1B6B5C]" />
+                ) : cloudUser ? (
+                  <Users className="h-3.5 w-3.5 text-[#1B6B5C]" />
+                ) : (
+                  <LogIn className="h-3.5 w-3.5 text-[#1B6B5C]" />
+                )}
+                <span className="hidden sm:inline">
+                  {cloudSyncStatus === 'synced'
+                    ? 'Synchro en direct'
+                    : cloudUser
+                      ? 'Choisir un foyer'
+                      : 'Connexion / Synchro'}
+                </span>
               </button>
             </div>
           </div>
