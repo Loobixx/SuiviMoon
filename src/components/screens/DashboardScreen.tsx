@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Sparkles,
   Syringe,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   Area,
@@ -69,6 +70,28 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     weight.enrichedPesees.length > 0
       ? weight.enrichedPesees[weight.enrichedPesees.length - 1]
       : null;
+
+  const dismissKey = `dismiss_clinical_alert_${selectedAnimal.id}`;
+  const [alertDismissed, setAlertDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(dismissKey) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const clinicalNoteSoin = animalSoins.find((s) =>
+    s.notes_medicales.toLowerCase().includes('cœur')
+  );
+
+  const handleDismissAlert = () => {
+    setAlertDismissed(true);
+    try {
+      localStorage.setItem(dismissKey, 'true');
+    } catch {
+      // ignore
+    }
+  };
 
   const vaccineBadgeStyle =
     vaccine.status === 'A_JOUR'
@@ -427,26 +450,37 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             )}
           </div>
 
-          {/* Alerte / Note clinique marquante */}
-          <div className="rounded-3xl border border-amber-200/80 bg-amber-50/70 p-5">
-            <div className="flex items-center gap-2 text-amber-900">
-              <HeartPulse className="h-4 w-4 text-[#D97742]" />
-              <h2 className="text-sm font-bold">Point d’attention clinique</h2>
+          {/* Alerte / Note clinique marquante (masquable en 1 clic) */}
+          {clinicalNoteSoin && !alertDismissed && (
+            <div className="rounded-3xl border border-amber-200/80 bg-amber-50/70 p-5">
+              <div className="flex items-center justify-between gap-2 text-amber-900">
+                <div className="flex items-center gap-2">
+                  <HeartPulse className="h-4 w-4 text-[#D97742]" />
+                  <h2 className="text-sm font-bold">Point d’attention clinique</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDismissAlert}
+                  className="rounded-lg p-1 text-amber-700/70 transition hover:bg-amber-200/60 hover:text-amber-950"
+                  title="Retirer ce point d'attention"
+                  aria-label="Retirer ce point d'attention"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-amber-950/85">
+                {clinicalNoteSoin.notes_medicales}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('identity')}
+                className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[#1B6B5C] hover:underline"
+              >
+                Contacter {selectedAnimal.veterinaireTraitant.clinique || 'le vétérinaire'}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-amber-950/85">
-              {animalSoins.find((s) => s.notes_medicales.toLowerCase().includes('cœur'))
-                ?.notes_medicales ||
-                'Toutes les notes médicales importantes apparaîtront ici pour un accès rapide.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => onNavigate('identity')}
-              className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[#1B6B5C] hover:underline"
-            >
-              Contacter {selectedAnimal.veterinaireTraitant.clinique || 'le vétérinaire'}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          )}
         </div>
       </section>
     </div>
