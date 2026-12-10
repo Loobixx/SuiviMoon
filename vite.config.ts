@@ -4,7 +4,8 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const isGitHubPages = process.env.GITHUB_ACTIONS === 'true';
-const base = isGitHubPages ? '/carnet-sante-animal/' : '/';
+const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1] || 'SuiviMoon';
+const base = isGitHubPages ? `/${repoName}/` : '/';
 
 export default defineConfig({
   base,
