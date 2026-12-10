@@ -1,4 +1,4 @@
-import type { Animal, PeseeObservation, SoinMedical, StatutSoin } from '../types/models';
+import type { Animal, PeseeObservation, Sexe, SoinMedical, StatutSoin } from '../types/models';
 
 export interface AgeInfo {
   totalDays: number;
@@ -383,3 +383,71 @@ export function getDewormingRecommendation(animal: Animal, today: Date = new Dat
     intervalDays: 90,
   };
 }
+
+export interface StandardWeightRange {
+  minG: number;
+  idealG: number;
+  maxG: number;
+  range: [number, number];
+  label: string;
+}
+
+/**
+ * Courbe de croissance vétérinaire de référence pour un chat européen femelle (en grammes)
+ * Points clés par âge en jours (de la naissance à l'âge adulte 12 mois+).
+ */
+const FEMALE_CAT_GROWTH_CURVE: { days: number; minG: number; idealG: number; maxG: number }[] = [
+  { days: 0, minG: 85, idealG: 100, maxG: 120 },
+  { days: 14, minG: 200, idealG: 250, maxG: 300 },
+  { days: 28, minG: 350, idealG: 430, maxG: 520 },
+  { days: 42, minG: 500, idealG: 600, maxG: 720 },
+  { days: 56, minG: 680, idealG: 820, maxG: 980 },
+  { days: 70, minG: 880, idealG: 1050, maxG: 1250 },
+  { days: 84, minG: 1080, idealG: 1300, maxG: 1550 },
+  { days: 112, minG: 1450, idealG: 1750, maxG: 2100 },
+  { days: 140, minG: 1800, idealG: 2150, maxG: 2550 },
+  { days: 168, minG: 2100, idealG: 2500, maxG: 2950 },
+  { days: 224, minG: 2650, idealG: 3100, maxG: 3600 },
+  { days: 280, minG: 3050, idealG: 3550, maxG: 4100 },
+  { days: 365, minG: 3300, idealG: 3900, maxG: 4500 },
+];
+
+export function getStandardCatWeightAtAge(
+  ageDays: number,
+  sexe: Sexe = 'Femelle'
+): StandardWeightRange {
+  const clampedDays = Math.max(0, ageDays);
+  const factor = sexe === 'Mâle' ? 1.12 : 1;
+  const label = sexe === 'Mâle' ? 'Norme chat mâle' : 'Norme chat femelle';
+
+  const last = FEMALE_CAT_GROWTH_CURVE[FEMALE_CAT_GROWTH_CURVE.length - 1];
+  if (clampedDays >= last.days) {
+    const minG = Math.round(last.minG * factor);
+    const idealG = Math.round(last.idealG * factor);
+    const maxG = Math.round(last.maxG * factor);
+    return { minG, idealG, maxG, range: [minG, maxG], label };
+  }
+
+  let lower = FEMALE_CAT_GROWTH_CURVE[0];
+  let upper = last;
+  for (let i = 0; i < FEMALE_CAT_GROWTH_CURVE.length - 1; i++) {
+    const a = FEMALE_CAT_GROWTH_CURVE[i];
+    const b = FEMALE_CAT_GROWTH_CURVE[i + 1];
+    if (clampedDays >= a.days && clampedDays <= b.days) {
+      lower = a;
+      upper = b;
+      break;
+    }
+  }
+
+  const ratio =
+    upper.days === lower.days ? 0 : (clampedDays - lower.days) / (upper.days - lower.days);
+  const lerp = (a: number, b: number) => Math.round((a + (b - a) * ratio) * factor);
+
+  const minG = lerp(lower.minG, upper.minG);
+  const idealG = lerp(lower.idealG, upper.idealG);
+  const maxG = lerp(lower.maxG, upper.maxG);
+
+  return { minG, idealG, maxG, range: [minG, maxG], label };
+}
+

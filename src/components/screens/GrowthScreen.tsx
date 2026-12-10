@@ -10,8 +10,9 @@ import {
 } from 'lucide-react';
 import {
   Area,
-  AreaChart,
   CartesianGrid,
+  ComposedChart,
+  Line,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -20,10 +21,12 @@ import {
 } from 'recharts';
 import { usePetStore } from '../../store/usePetStore';
 import {
+  calculateAge,
   calculateWeightMetrics,
   formatDateFR,
   formatDeltaGrams,
   formatWeight,
+  getStandardCatWeightAtAge,
 } from '../../utils/businessRules';
 import { ALL_BEHAVIOR_TAGS, type PeseeObservation, type TagComportement } from '../../types/models';
 
@@ -36,19 +39,39 @@ export const GrowthScreen: React.FC<GrowthScreenProps> = ({ onAddPesee, onEditPe
   const { selectedAnimal, animalPesees, deletePesee } = usePetStore();
   const [selectedTag, setSelectedTag] = useState<TagComportement | 'ALL'>('ALL');
   const [showTargetLine, setShowTargetLine] = useState(false);
+  const [showNormalCurve, setShowNormalCurve] = useState(true);
+
+  const isCat = selectedAnimal.espece === 'Chat';
+  const currentAge = useMemo(
+    () => calculateAge(selectedAnimal.dateNaissance),
+    [selectedAnimal.dateNaissance]
+  );
+  const currentStandard = useMemo(
+    () => (isCat ? getStandardCatWeightAtAge(currentAge.totalDays, selectedAnimal.sexe) : null),
+    [isCat, currentAge.totalDays, selectedAnimal.sexe]
+  );
 
   const metrics = useMemo(
     () => calculateWeightMetrics(animalPesees, selectedAnimal),
     [animalPesees, selectedAnimal]
   );
 
-  const chartData = metrics.enrichedPesees.map((p) => ({
-    date: formatDateFR(p.date),
-    ageLabel: p.ageAtDate.shortLabel,
-    ageFull: p.ageAtDate.label,
-    poids: p.poids_grammes,
-    delta: formatDeltaGrams(p.deltaFromPrevious),
-  }));
+  const chartData = metrics.enrichedPesees.map((p) => {
+    const std = isCat
+      ? getStandardCatWeightAtAge(p.ageAtDate.totalDays, selectedAnimal.sexe)
+      : null;
+    return {
+      date: formatDateFR(p.date),
+      ageLabel: p.ageAtDate.shortLabel,
+      ageFull: p.ageAtDate.label,
+      poids: p.poids_grammes,
+      delta: formatDeltaGrams(p.deltaFromPrevious),
+      normaleIdeale: std?.idealG ?? null,
+      normaleMin: std?.minG ?? null,
+      normaleMax: std?.maxG ?? null,
+      normaleZone: std ? [std.minG, std.maxG] : null,
+    };
+  });
 
   const filteredHistory = useMemo(() => {
     const reversed = [...metrics.enrichedPesees].reverse();
@@ -79,7 +102,7 @@ export const GrowthScreen: React.FC<GrowthScreenProps> = ({ onAddPesee, onEditPe
       </div>
 
       {/* Synthèse pondérale */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <div className="rounded-2xl border border-stone-200/80 bg-white p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
             1re pesée
@@ -104,6 +127,19 @@ export const GrowthScreen: React.FC<GrowthScreenProps> = ({ onAddPesee, onEditPe
             {formatDeltaGrams(metrics.totalGainFromFirstG)}
           </p>
         </div>
+        {currentStandard && (
+          <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+              {currentStandard.label} ({currentAge.shortLabel})
+            </p>
+            <p className="mt-1.5 text-lg font-extrabold text-indigo-950">
+              {formatWeight(currentStandard.minG)} – {formatWeight(currentStandard.maxG)}
+            </p>
+            <p className="text-[11px] text-indigo-600/90">
+              Moyenne : ~{formatWeight(currentStandard.idealG)}
+            </p>
+          </div>
+        )}
         <div className="rounded-2xl border border-stone-200/80 bg-white p-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
             Objectif adulte
@@ -126,89 +162,153 @@ export const GrowthScreen: React.FC<GrowthScreenProps> = ({ onAddPesee, onEditPe
               Courbe de poids selon l’âge
             </h2>
             <p className="text-xs text-stone-500">
-              Survolez un point pour consulter l’âge exact et la variation
+              Survolez un point pour consulter l’âge exact, la variation et la norme
             </p>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-600 ring-1 ring-stone-200">
-            <input
-              type="checkbox"
-              checked={showTargetLine}
-              onChange={(e) => setShowTargetLine(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#1B6B5C]"
-            />
-            Afficher cible adulte ({formatWeight(metrics.targetMidG)})
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            {isCat && (
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-50/80 px-3 py-1.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200 transition hover:bg-indigo-100/70">
+                <input
+                  type="checkbox"
+                  checked={showNormalCurve}
+                  onChange={(e) => setShowNormalCurve(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-indigo-600"
+                />
+                Courbe normale ({selectedAnimal.sexe === 'Mâle' ? 'chat mâle' : 'chat femelle'})
+              </label>
+            )}
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-600 ring-1 ring-stone-200 transition hover:bg-stone-100">
+              <input
+                type="checkbox"
+                checked={showTargetLine}
+                onChange={(e) => setShowTargetLine(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#1B6B5C]"
+              />
+              Cible adulte ({formatWeight(metrics.targetMidG)})
+            </label>
+          </div>
         </div>
 
         {chartData.length > 0 ? (
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData} margin={{ top: 12, right: 16, left: -10, bottom: 4 }}>
-                <defs>
-                  <linearGradient id="growthFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#1B6B5C" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#1B6B5C" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f0eeeb" vertical={false} />
-                <XAxis
-                  dataKey="ageLabel"
-                  tick={{ fontSize: 12, fill: '#78716c' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fontSize: 12, fill: '#78716c' }}
-                  axisLine={false}
-                  tickLine={false}
-                  domain={showTargetLine ? [0, metrics.targetMaxG + 300] : ['auto', 'auto']}
-                  unit=" g"
-                />
-                <Tooltip
-                  content={({ active, payload }) => {
-                    if (!active || !payload?.length) return null;
-                    const item = payload[0].payload;
-                    return (
-                      <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-lg">
-                        <p className="text-xs font-bold text-stone-900">
-                          {item.date} • {item.ageFull}
-                        </p>
-                        <p className="mt-1 text-base font-extrabold text-[#1B6B5C]">
-                          {item.poids.toLocaleString('fr-FR')} g
-                        </p>
-                        <p className="text-xs font-medium text-stone-500">
-                          Évolution : {item.delta}
-                        </p>
-                      </div>
-                    );
-                  }}
-                />
-                {showTargetLine && (
-                  <ReferenceLine
-                    y={metrics.targetMidG}
-                    stroke="#D97742"
-                    strokeDasharray="6 4"
-                    label={{
-                      value: `Cible adulte (~${formatWeight(metrics.targetMidG)})`,
-                      position: 'insideTopRight',
-                      fill: '#D97742',
-                      fontSize: 11,
-                      fontWeight: 600,
+          <>
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={chartData} margin={{ top: 12, right: 16, left: -10, bottom: 4 }}>
+                  <defs>
+                    <linearGradient id="growthFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#1B6B5C" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#1B6B5C" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f0eeeb" vertical={false} />
+                  <XAxis
+                    dataKey="ageLabel"
+                    tick={{ fontSize: 12, fill: '#78716c' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 12, fill: '#78716c' }}
+                    axisLine={false}
+                    tickLine={false}
+                    domain={showTargetLine ? [0, metrics.targetMaxG + 300] : ['auto', 'auto']}
+                    unit=" g"
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const item = payload[0].payload;
+                      return (
+                        <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-lg">
+                          <p className="text-xs font-bold text-stone-900">
+                            {item.date} • {item.ageFull}
+                          </p>
+                          <p className="mt-1 text-base font-extrabold text-[#1B6B5C]">
+                            {item.poids.toLocaleString('fr-FR')} g
+                          </p>
+                          <p className="text-xs font-medium text-stone-500">
+                            Évolution : {item.delta}
+                          </p>
+                          {isCat && showNormalCurve && item.normaleIdeale && (
+                            <div className="mt-2 border-t border-stone-100 pt-1.5 text-xs text-indigo-700">
+                              <p className="font-semibold">
+                                Norme {selectedAnimal.sexe === 'Mâle' ? 'mâle' : 'femelle'} :{' '}
+                                {item.normaleMin.toLocaleString('fr-FR')} –{' '}
+                                {item.normaleMax.toLocaleString('fr-FR')} g
+                              </p>
+                              <p className="text-[11px] text-indigo-500">
+                                Moyenne attendue : {item.normaleIdeale.toLocaleString('fr-FR')} g
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
                     }}
                   />
-                )}
-                <Area
-                  type="monotone"
-                  dataKey="poids"
-                  stroke="#1B6B5C"
-                  strokeWidth={3}
-                  fill="url(#growthFill)"
-                  dot={{ r: 4, fill: '#1B6B5C', stroke: '#fff', strokeWidth: 2 }}
-                  activeDot={{ r: 6, fill: '#D97742', stroke: '#fff', strokeWidth: 2 }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+                  {showTargetLine && (
+                    <ReferenceLine
+                      y={metrics.targetMidG}
+                      stroke="#D97742"
+                      strokeDasharray="6 4"
+                      label={{
+                        value: `Cible adulte (~${formatWeight(metrics.targetMidG)})`,
+                        position: 'insideTopRight',
+                        fill: '#D97742',
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    />
+                  )}
+                  {isCat && showNormalCurve && (
+                    <>
+                      <Area
+                        type="monotone"
+                        dataKey="normaleZone"
+                        stroke="none"
+                        fill="#6366F1"
+                        fillOpacity={0.13}
+                        isAnimationActive={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="normaleIdeale"
+                        stroke="#6366F1"
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                        dot={false}
+                        activeDot={{ r: 4, fill: '#6366F1' }}
+                      />
+                    </>
+                  )}
+                  <Area
+                    type="monotone"
+                    dataKey="poids"
+                    stroke="#1B6B5C"
+                    strokeWidth={3}
+                    fill="url(#growthFill)"
+                    dot={{ r: 4, fill: '#1B6B5C', stroke: '#fff', strokeWidth: 2 }}
+                    activeDot={{ r: 6, fill: '#D97742', stroke: '#fff', strokeWidth: 2 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            {isCat && showNormalCurve && (
+              <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] font-medium text-stone-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#1B6B5C]" />
+                  Poids de {selectedAnimal.nom}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-4 border-t-2 border-dashed border-indigo-500" />
+                  Courbe normale moyenne ({selectedAnimal.sexe === 'Mâle' ? 'chat mâle' : 'chat femelle'})
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-4 rounded-xs bg-indigo-500/20" />
+                  Zone de poids normal (min – max)
+                </span>
+              </div>
+            )}
+          </>
         ) : (
           <div className="flex h-52 items-center justify-center rounded-2xl bg-stone-50 text-sm text-stone-400">
             Enregistrez une première pesée pour afficher la courbe.

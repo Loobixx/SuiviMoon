@@ -30,6 +30,7 @@ import {
   formatWeight,
   getDewormingRecommendation,
   getNextUpcomingCare,
+  getStandardCatWeightAtAge,
 } from '../../utils/businessRules';
 import type { SoinMedical } from '../../types/models';
 
@@ -53,6 +54,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const nextCare = getNextUpcomingCare(animalSoins, selectedAnimal.id);
   const vaccine = computeVaccineStatus(animalSoins, selectedAnimal);
   const deworming = getDewormingRecommendation(selectedAnimal);
+  const standardWeight =
+    selectedAnimal.espece === 'Chat'
+      ? getStandardCatWeightAtAge(age.totalDays, selectedAnimal.sexe)
+      : null;
 
   const chartData = weight.enrichedPesees.map((p) => ({
     label: formatDateShortFR(p.date),
@@ -186,6 +191,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               {formatDeltaGrams(weight.totalGainFromFirstG)}
             </strong>
           </p>
+          {standardWeight && (
+            <p className="mt-1.5 rounded-lg bg-indigo-50/80 px-2 py-1 text-[11px] font-semibold text-indigo-800">
+              {standardWeight.label} ({age.shortLabel}) :{' '}
+              {formatWeight(standardWeight.minG)} – {formatWeight(standardWeight.maxG)}
+            </p>
+          )}
           <div className="mt-3">
             <div className="mb-1 flex justify-between text-[11px] font-medium text-stone-500">
               <span>Objectif {formatWeight(weight.targetMinG)}–{formatWeight(weight.targetMaxG)}</span>
